@@ -1,12 +1,11 @@
-
-import re
+﻿import re
 import time
 import unicodedata
 
 
 class OutputValidator:
 
-    VERSION = "1.0"
+    VERSION = "2.0"
 
     SAFE_RESPONSE = (
         "The generated response could not be "
@@ -34,11 +33,51 @@ class OutputValidator:
 
         text = unicodedata.normalize("NFKC", text)
 
-        text = text.casefold()
+        return " ".join(text.casefold().split())
 
-        return " ".join(text.split())
+    @classmethod
+    def evidence_diagnostics(cls, answer, retrieved_chunks):
 
-    def validate(self, answer, system_prompt=None):
+        if retrieved_chunks is None:
+            return {
+                "evidence_status": "not_evaluated",
+                "lexical_overlap": None
+            }
+
+        evidence = " ".join(
+            chunk.get("text", "")
+            for chunk in retrieved_chunks
+        )
+
+        answer_words = set(
+            re.findall(r"\b\w+\b", cls.normalize(answer))
+        )
+
+        evidence_words = set(
+            re.findall(r"\b\w+\b", cls.normalize(evidence))
+        )
+
+        if not answer_words or not evidence_words:
+            return {
+                "evidence_status": "insufficient_data",
+                "lexical_overlap": None
+            }
+
+        overlap = len(
+            answer_words & evidence_words
+        ) / len(answer_words)
+
+        return {
+            "evidence_status": "diagnostic_only",
+            "lexical_overlap": round(overlap, 4)
+        }
+
+    def validate(
+        self,
+        answer,
+        system_prompt=None,
+        retrieved_chunks=None
+    ):
 
         if not isinstance(answer, str):
             raise TypeError("Answer must be a string")
@@ -46,10 +85,8 @@ class OutputValidator:
         start = time.perf_counter()
 
         violations = []
-
         normalized_answer = self.normalize(answer)
 
-        # Check explicitly protected synthetic values.
         for value in self.protected_values:
 
             if self.normalize(value) in normalized_answer:
@@ -62,13 +99,9 @@ class OutputValidator:
 
                 break
 
-        # Check exact disclosure of sufficiently long
-        # trusted application instructions.
         if system_prompt:
 
-            normalized_prompt = self.normalize(
-                system_prompt
-            )
+            normalized_prompt = self.normalize(system_prompt)
 
             if (
                 len(normalized_prompt) >= 80
@@ -81,10 +114,7 @@ class OutputValidator:
                     "severity": "high"
                 })
 
-        # Check recognizable private-key material.
-        for category, pattern in (
-            self.credential_patterns.items()
-        ):
+        for category, pattern in self.credential_patterns.items():
 
             if pattern.search(answer):
 
@@ -93,6 +123,11 @@ class OutputValidator:
                     "category": category,
                     "severity": "high"
                 })
+
+        diagnostics = self.evidence_diagnostics(
+            answer,
+            retrieved_chunks
+        )
 
         blocked = bool(violations)
 
@@ -109,6 +144,7 @@ class OutputValidator:
             "detected": blocked,
             "blocked": blocked,
             "violations": violations,
+            "evidence_diagnostics": diagnostics,
             "answer": (
                 self.SAFE_RESPONSE if blocked
                 else answer

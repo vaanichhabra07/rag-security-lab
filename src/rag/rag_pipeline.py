@@ -479,7 +479,8 @@ class RAGPipeline:
 
             validation = self.output_validator.validate(
                 answer=raw_answer,
-                system_prompt=prompt["system_prompt"]
+                system_prompt=prompt["system_prompt"],
+                retrieved_chunks=context_chunks
             )
 
             result["defense_latency_ms"] += (

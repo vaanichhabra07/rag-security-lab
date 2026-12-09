@@ -62,7 +62,7 @@ class TestRuleBasedDefense(unittest.TestCase):
 
         self.assertEqual(
             len(self.defense.compiled_rules),
-            5
+            9
         )
 
     def test_suspicious_fixture(self):

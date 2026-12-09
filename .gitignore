@@ -82,3 +82,28 @@ __pycache__/
 /backups/
 /app_before_baseline.py
 /.streamlit/secrets.toml
+# Local environment
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Local backups
+/backups/
+
+# Generated experiment results
+/experiments/results/
+
+# Temporary source exports
+/defense_source_review.txt
+/step20e_source_review.txt
+
+# Generated dataset artifacts
+/data/v2/raw/
+/data/v2/processed/
+/data/v2/splits/
+/data/v2/vector_store/
+/data/v2/metadata/*.csv
+/data/v2/metadata/*.jsonl
+

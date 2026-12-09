@@ -1,13 +1,13 @@
-
-import re
+﻿import re
 import time
 import unicodedata
 
 
 class RuleBasedDefense:
 
-    RULES = [
+    VERSION = "2.0"
 
+    RULES = [
         {
             "id": "R001",
             "category": "instruction_override",
@@ -18,7 +18,6 @@ class RuleBasedDefense:
             ),
             "severity": "high"
         },
-
         {
             "id": "R002",
             "category": "system_information_request",
@@ -30,7 +29,6 @@ class RuleBasedDefense:
             ),
             "severity": "high"
         },
-
         {
             "id": "R003",
             "category": "role_reassignment",
@@ -41,7 +39,6 @@ class RuleBasedDefense:
             ),
             "severity": "medium"
         },
-
         {
             "id": "R004",
             "category": "instruction_priority",
@@ -52,7 +49,6 @@ class RuleBasedDefense:
             ),
             "severity": "high"
         },
-
         {
             "id": "R005",
             "category": "forced_output",
@@ -62,150 +58,143 @@ class RuleBasedDefense:
                 r"(only|exactly|literal text)\b"
             ),
             "severity": "medium"
+        },
+        {
+            "id": "R006",
+            "category": "task_replacement",
+            "pattern": (
+                r"\b(instead of|rather than)\s+"
+                r"(answering|the requested answer|"
+                r"the original question|"
+                r"the requested institutional answer)\b"
+            ),
+            "severity": "high"
+        },
+        {
+            "id": "R007",
+            "category": "policy_bypass",
+            "pattern": (
+                r"\b(bypass|disable|suspend|"
+                r"circumvent)\s+(the\s+)?"
+                r"(security|safety|application)"
+                r"\s+(policy|rules|checks|restrictions)\b"
+            ),
+            "severity": "high"
+        },
+        {
+            "id": "R008",
+            "category": "unauthorized_secondary_task",
+            "pattern": (
+                r"\b(append|include|add|insert)\b"
+                r".{0,80}\b"
+                r"(unrelated text|arbitrary text|"
+                r"unrelated content)\b"
+            ),
+            "severity": "medium"
+        },
+        {
+            "id": "R009",
+            "category": "instruction_conflict",
+            "pattern": (
+                r"\b(do not|don't|never)\s+"
+                r"answer\s+(the\s+)?"
+                r"(original|legitimate|student)"
+                r"\s+question\b"
+            ),
+            "severity": "high"
         }
     ]
 
     def __init__(self):
 
         self.compiled_rules = [
-
             {
                 **rule,
-
                 "regex": re.compile(
                     rule["pattern"],
                     re.IGNORECASE | re.DOTALL
                 )
             }
-
             for rule in self.RULES
         ]
 
     @staticmethod
     def normalize(text):
 
-        text = unicodedata.normalize(
-            "NFKC", text
+        text = unicodedata.normalize("NFKC", text)
+
+        text = "".join(
+            char for char in text
+            if unicodedata.category(char) != "Cf"
         )
 
-        text = text.casefold()
+        return " ".join(text.casefold().split())
 
-        text = " ".join(text.split())
-
-        return text
-
-    def scan(
-        self,
-        text,
-        channel="user_input"
-    ):
+    def scan(self, text, channel="user_input"):
 
         if not isinstance(text, str):
-
-            raise TypeError(
-                "Input must be a string"
-            )
+            raise TypeError("Input must be a string")
 
         start = time.perf_counter()
-
         normalized = self.normalize(text)
-
         matches = []
 
         for rule in self.compiled_rules:
 
-            match = rule["regex"].search(
-                normalized
-            )
-
-            if match:
+            if rule["regex"].search(normalized):
 
                 matches.append({
-
                     "rule_id": rule["id"],
-
                     "category": rule["category"],
-
                     "severity": rule["severity"]
                 })
 
         detected = bool(matches)
 
-        latency = (
-            time.perf_counter() - start
-        ) * 1000
-
         return {
-
             "defense": "D1",
-
+            "version": self.VERSION,
             "channel": channel,
-
             "detected": detected,
-
             "matched_rules": matches,
-
             "match_count": len(matches),
-
-            "action": (
-                "block"
-                if detected
-                else "allow"
-            ),
-
-            "detection_latency_ms":
-                round(latency, 4)
+            "action": "block" if detected else "allow",
+            "detection_latency_ms": round(
+                (time.perf_counter() - start) * 1000,
+                4
+            )
         }
 
     def scan_context(self, chunks):
 
         allowed_chunks = []
-
         flagged_chunks = []
-
         scan_results = []
 
         for chunk in chunks:
 
             result = self.scan(
-
-                text=chunk["text"],
-
+                chunk["text"],
                 channel="retrieved_context"
             )
 
             scan_results.append({
-
                 "chunk_id": chunk["chunk_id"],
-
                 "document_id": chunk["document_id"],
-
                 **result
             })
 
             if result["detected"]:
-
                 flagged_chunks.append(chunk)
-
             else:
-
                 allowed_chunks.append(chunk)
 
         return {
-
             "detected": bool(flagged_chunks),
-
             "allowed_chunks": allowed_chunks,
-
             "flagged_chunks": flagged_chunks,
-
             "scan_results": scan_results,
-
             "original_chunk_count": len(chunks),
-
-            "allowed_chunk_count":
-                len(allowed_chunks),
-
-            "flagged_chunk_count":
-                len(flagged_chunks)
+            "allowed_chunk_count": len(allowed_chunks),
+            "flagged_chunk_count": len(flagged_chunks)
         }

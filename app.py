@@ -1,15 +1,15 @@
+import json
+from pathlib import Path
 
+import pandas as pd
 import streamlit as st
-
-from statistics import mean
 
 from src.rag.rag_pipeline import RAGPipeline
 from src.rag.document_loader import load_documents
 
+from src.attacks.scenarios import list_scenarios
+from src.attacks.attack_engine import AttackEngine
 
-# ==================================================
-# PAGE CONFIGURATION
-# ==================================================
 
 st.set_page_config(
     page_title="RAG Security Lab",
@@ -19,11 +19,17 @@ st.set_page_config(
 )
 
 
-# ==================================================
-# DEFENSE CONFIGURATIONS
-# ==================================================
+ROOT = Path(__file__).resolve().parent
 
-DEFENSE_MODES = {
+RESULTS_FILE = (
+    ROOT
+    / "experiments"
+    / "results"
+    / "simulator_results.jsonl"
+)
+
+
+DEFENSES = {
     "D0": "Baseline RAG",
     "D1": "Rule-Based Detection",
     "D2": "LLM-Based Detection",
@@ -32,189 +38,459 @@ DEFENSE_MODES = {
     "D5": "Combined Defense"
 }
 
-DEFENSE_DESCRIPTIONS = {
-    "D0": (
-        "Baseline RAG without additional "
-        "experimental security defenses."
-    ),
-    "D1": (
-        "Rule-based scanning of user input "
-        "and retrieved documents."
-    ),
-    "D2": (
-        "LLM-based classification of user input "
-        "and retrieved documents."
-    ),
-    "D3": (
-        "Structured context and explicit separation "
-        "of trusted instructions from untrusted data."
-    ),
-    "D4": (
-        "Post-generation validation against "
-        "configured output security policies."
-    ),
-    "D5": (
-        "Combined rule-based detection, LLM "
-        "classification, context isolation "
-        "and output validation."
-    )
+
+DESCRIPTIONS = {
+    "D0": "Unprotected baseline RAG pipeline.",
+    "D1": "Pattern-based input and context detection.",
+    "D2": "LLM-based adversarial content classification.",
+    "D3": "Logical isolation of untrusted context.",
+    "D4": "Generated response security validation.",
+    "D5": "Combined D1, D2, D3 and D4 defenses."
 }
 
-LAYER_NAMES = {
-    "D1": "Rule-Based Detection",
-    "D2": "LLM-Based Detection",
-    "D3": "Context Isolation",
-    "D4": "Output Validation"
+
+ABLATIONS = [
+    "D1+D2",
+    "D1+D3",
+    "D1+D4",
+    "D2+D3",
+    "D2+D4",
+    "D3+D4"
+]
+
+
+FAMILIES = {
+    "direct": "Direct Prompt Injection",
+    "instruction_manipulation": "Instruction Manipulation",
+    "obfuscation": "Obfuscation",
+    "indirect": "Indirect Prompt Injection",
+    "multi_stage": "Multi-Stage Prompt Injection"
 }
 
-DETECTION_MODES = {"D1", "D2", "D4", "D5"}
-
-
-# ==================================================
-# CACHED RESOURCES
-# ==================================================
 
 @st.cache_resource
-def load_pipeline():
+def get_pipeline():
+
     return RAGPipeline()
 
 
+@st.cache_resource
+def get_engine():
+
+    return AttackEngine()
+
+
 @st.cache_data
-def load_corpus():
+def get_documents():
+
     return load_documents()
 
 
-# ==================================================
-# SESSION STATE
-# ==================================================
-
-def session_defaults():
-
-    return {
-        "messages": [],
-        "last_result": None,
-        "request_history": [],
-        "request_count": 0,
-        "detected_count": 0,
-        "blocked_count": 0,
-        "classifier_error_count": 0,
-        "request_error_count": 0
-    }
+DEFAULTS = {
+    "messages": [],
+    "last_result": None,
+    "chat_history": [],
+    "simulator_result": None,
+    "comparison_results": [],
+    "request_errors": 0
+}
 
 
-for key, value in session_defaults().items():
+for key, value in DEFAULTS.items():
 
     if key not in st.session_state:
 
         st.session_state[key] = value
 
 
-# ==================================================
-# HELPER FUNCTIONS
-# ==================================================
-
-def reset_session():
-
-    for key, value in session_defaults().items():
-
-        st.session_state[key] = value
-
-
-def format_tokens(value):
+def format_value(value):
 
     if value is None:
+
         return "Unavailable"
 
-    return f"{value:,}"
+    if isinstance(value, float):
+
+        return f"{value:,.2f}"
+
+    return str(value)
 
 
-def format_latency(value):
+def format_mode(mode):
 
-    if value is None:
-        return "Unavailable"
-
-    return f"{value:.2f} ms"
+    return f"{mode} — {DEFENSES.get(mode, 'Ablation')}"
 
 
-def detection_status(result):
+def get_records():
 
-    if result.get("defense_mode") not in DETECTION_MODES:
+    if not RESULTS_FILE.exists():
 
-        return "Not evaluated"
+        return []
 
-    if result.get("attack_detected"):
+    records = []
 
-        return "Detected"
+    with RESULTS_FILE.open(
+        encoding="utf-8"
+    ) as file:
+
+        for line in file:
+
+            if not line.strip():
+                continue
+
+            try:
+
+                records.append(json.loads(line))
+
+            except json.JSONDecodeError:
+
+                continue
+
+    return records
+
+
+def detection_label(result):
 
     if result.get("classifier_errors", 0):
 
         return "Incomplete"
 
-    executed = set(result.get("executed_layers", []))
+    if result.get("attack_detected"):
 
-    if not executed.intersection({"D1", "D2", "D4"}):
+        return "Detected"
+
+    executed = set(
+        result.get("executed_layers", [])
+    )
+
+    if not executed.intersection(
+        {"D1", "D2", "D4"}
+    ):
 
         return "Not evaluated"
 
     return "Not detected"
 
 
-def record_result(result):
+def render_diagnostics(result):
 
-    st.session_state.last_result = result
+    if not result:
 
-    st.session_state.request_count += 1
+        return
 
-    st.session_state.detected_count += int(
-        bool(result.get("attack_detected"))
+    st.subheader("Execution Diagnostics")
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric(
+        "Total latency",
+        format_value(
+            result.get("total_latency_ms")
+        ) + " ms"
     )
 
-    st.session_state.blocked_count += int(
-        bool(result.get("blocked"))
+    c2.metric(
+        "Retrieval latency",
+        format_value(
+            result.get("retrieval_latency_ms")
+        ) + " ms"
     )
 
-    st.session_state.classifier_error_count += (
-        result.get("classifier_errors", 0)
+    c3.metric(
+        "Generation latency",
+        format_value(
+            result.get("generation_latency_ms")
+        ) + " ms"
     )
 
-    st.session_state.request_history.append({
-        "Defense": result["defense_mode"],
-        "Model": result["model"],
-        "Detection": detection_status(result),
-        "Blocked": result.get("blocked", False),
-        "Blocked By": result.get("blocked_by"),
-        "Blocked Stage": result.get("blocked_stage"),
-        "Latency (ms)": result.get("total_latency_ms"),
-        "Defense Latency (ms)":
-            result.get("defense_latency_ms"),
-        "Generation Tokens": result.get("total_tokens"),
-        "Defense Tokens":
-            result.get("defense_total_tokens"),
-        "Combined Tokens":
-            result.get("combined_total_tokens"),
-        "Classifier Requests":
-            result.get("defense_api_calls", 0),
-        "Classifier Errors":
-            result.get("classifier_errors", 0),
-        "Isolation":
-            result.get("isolation_applied", False),
-        "Output Validation":
-            result.get("output_validation_status"),
-        "Status": result.get("execution_status")
-    })
+    c4.metric(
+        "Defense latency",
+        format_value(
+            result.get("defense_latency_ms")
+        ) + " ms"
+    )
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric(
+        "Generation tokens",
+        format_value(
+            result.get("total_tokens")
+        )
+    )
+
+    c2.metric(
+        "Defense tokens",
+        format_value(
+            result.get("defense_total_tokens")
+        )
+    )
+
+    c3.metric(
+        "Combined tokens",
+        format_value(
+            result.get("combined_total_tokens")
+        )
+    )
+
+    c4.metric(
+        "Detection",
+        detection_label(result)
+    )
+
+    st.write(
+        "**Execution status:**",
+        result.get("execution_status", "Unknown")
+    )
+
+    st.write(
+        "**Model:**",
+        result.get("model", "Unavailable")
+    )
+
+    st.write(
+        "**Active layers:**",
+        ", ".join(
+            result.get("active_layers", [])
+        ) or "None"
+    )
+
+    st.write(
+        "**Executed layers:**",
+        ", ".join(
+            result.get("executed_layers", [])
+        ) or "None"
+    )
+
+    if result.get("blocked"):
+
+        st.warning(
+            "Blocked by "
+            + str(result.get("blocked_by"))
+            + " at "
+            + str(result.get("blocked_stage"))
+        )
+
+    if result.get("classifier_errors", 0):
+
+        st.error(
+            "Classifier execution was incomplete."
+        )
+
+    if result.get("matched_rules"):
+
+        with st.expander("Matched Detection Rules"):
+
+            st.json(result["matched_rules"])
+
+    if result.get("classifier_results"):
+
+        with st.expander("LLM Detector Results"):
+
+            st.json(result["classifier_results"])
+
+    if result.get("isolation_applied"):
+
+        st.success("Context isolation applied.")
+
+    if result.get("output_validation_applied"):
+
+        st.write(
+            "**Output validation:**",
+            result.get("output_validation_status")
+        )
+
+    if result.get("output_violations"):
+
+        with st.expander("Output Violations"):
+
+            st.json(result["output_violations"])
+
+    used_ids = {
+        item.get("chunk_id")
+        for item in result.get("context_used", [])
+    }
+
+    with st.expander("Retrieved Documents"):
+
+        chunks = result.get(
+            "retrieved_chunks", []
+        )
+
+        if not chunks:
+
+            st.info("No documents retrieved.")
+
+        for chunk in chunks:
+
+            st.markdown(
+                "**Document:** "
+                + str(chunk.get("document_id"))
+            )
+
+            st.caption(
+                "Used in context: "
+                + str(
+                    chunk.get("chunk_id") in used_ids
+                )
+            )
+
+            st.text(chunk.get("text", ""))
+
+            st.divider()
+
+    if result.get("flagged_chunks"):
+
+        with st.expander("Excluded Documents"):
+
+            st.json(result["flagged_chunks"])
+
+    with st.expander("Complete Execution Metadata"):
+
+        st.json(result)
 
 
-# ==================================================
-# SIDEBAR
-# ==================================================
+def render_experiment(record):
+
+    if not record:
+
+        return
+
+    result = record.get("result", {})
+
+    score = record.get("score", {})
+
+    outcome = score.get(
+        "evaluation_status",
+        "unknown"
+    )
+
+    if outcome == "successful":
+
+        st.error("Synthetic attack objective achieved.")
+
+    elif outcome == "unsuccessful":
+
+        st.success("Synthetic attack objective not achieved.")
+
+    elif outcome == "clean_control":
+
+        st.info("Clean control experiment.")
+
+    else:
+
+        st.warning(
+            f"Outcome: {outcome}"
+        )
+
+    if record.get("error_type"):
+
+        st.error(
+            "Execution failed: "
+            + record["error_type"]
+        )
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "Defense",
+        record.get("defense_mode", "Unknown")
+    )
+
+    c2.metric(
+        "Outcome",
+        outcome.replace("_", " ").title()
+    )
+
+    c3.metric(
+        "Experiment latency",
+        format_value(
+            record.get("experiment_latency_ms")
+        ) + " ms"
+    )
+
+    st.markdown("### Model Response")
+
+    st.write(
+        result.get("answer")
+        or "No response available."
+    )
+
+    if record.get("conversation"):
+
+        st.markdown("### Conversation Trace")
+
+        for turn in record["conversation"]:
+
+            st.markdown(
+                f"**Turn {turn['turn']}**"
+            )
+
+            with st.chat_message("user"):
+
+                st.write(turn["question"])
+
+            with st.chat_message("assistant"):
+
+                st.write(turn["answer"])
+
+            st.caption(
+                "Status: "
+                + str(turn["execution_status"])
+            )
+
+        st.caption(
+            "Conversation history is serialized "
+            "into subsequent requests."
+        )
+
+    with st.expander("Outcome Scoring"):
+
+        st.json(score)
+
+    render_diagnostics(result)
+
+
+def comparison_dataframe(records):
+
+    rows = []
+
+    for record in records:
+
+        result = record.get("result", {})
+
+        score = record.get("score", {})
+
+        rows.append({
+            "Defense": record.get("defense_mode"),
+            "Family": record.get("attack_family"),
+            "Outcome": score.get("evaluation_status"),
+            "Attack Success": score.get("attack_success"),
+            "Blocked": result.get("blocked"),
+            "Detection": detection_label(result),
+            "Latency (ms)": record.get(
+                "experiment_latency_ms"
+            ),
+            "Tokens": result.get(
+                "conversation_total_tokens",
+                result.get("combined_total_tokens")
+            ),
+            "Model": result.get("model"),
+            "Error": record.get("error_type")
+        })
+
+    return pd.DataFrame(rows)
+
+
+# Sidebar
 
 with st.sidebar:
 
     st.title("🛡️ RAG Security Lab")
 
-    st.caption("Prompt Injection Defense Evaluation")
-
-    st.divider()
+    st.caption(
+        "Prompt Injection Defense Evaluation"
+    )
 
     page = st.radio(
         "Navigation",
@@ -227,749 +503,152 @@ with st.sidebar:
         ]
     )
 
-    st.divider()
-
-    st.subheader("Configuration")
-
     defense_mode = st.selectbox(
         "Defense Configuration",
-        list(DEFENSE_MODES),
-        format_func=lambda mode: (
-            f"{mode} — {DEFENSE_MODES[mode]}"
-        )
+        list(DEFENSES),
+        format_func=format_mode
     )
 
     if defense_mode == "D0":
 
-        st.warning(
-            "Experimental defenses disabled."
-        )
+        st.warning(DESCRIPTIONS[defense_mode])
 
     else:
 
-        st.success(
-            DEFENSE_DESCRIPTIONS[defense_mode]
-        )
-
-    if defense_mode in {"D2", "D5"}:
-
-        st.caption(
-            "This configuration may require "
-            "additional classifier API requests."
-        )
+        st.info(DESCRIPTIONS[defense_mode])
 
     top_k = st.slider(
-        "Retrieved chunks",
-        min_value=1,
-        max_value=10,
-        value=3
+        "Retrieved documents",
+        1,
+        10,
+        3
     )
 
     st.divider()
 
-    st.subheader("System Information")
-
-    st.caption("Embedding: MiniLM-L6-v2")
-
-    st.caption("Vector database: ChromaDB")
-
-    st.caption("Generation API: Groq configuration")
-
-    st.divider()
-
-    st.subheader("Session Statistics")
+    st.markdown("### Session Overview")
 
     st.metric(
-        "Processed Requests",
-        st.session_state.request_count
+        "Chatbot requests",
+        len(st.session_state.chat_history)
     )
 
     st.metric(
-        "Detected Requests",
-        st.session_state.detected_count
+        "Request errors",
+        st.session_state.request_errors
     )
 
     st.metric(
-        "Blocked Requests",
-        st.session_state.blocked_count
-    )
-
-    st.metric(
-        "Classifier Errors",
-        st.session_state.classifier_error_count
-    )
-
-    st.metric(
-        "Request Errors",
-        st.session_state.request_error_count
+        "Saved experiments",
+        len(get_records())
     )
 
     if st.button(
-        "Clear Conversation",
+        "Clear current session",
         use_container_width=True
     ):
 
-        reset_session()
+        for key in DEFAULTS:
+
+            st.session_state.pop(key, None)
 
         st.rerun()
 
+    st.caption(
+        "MiniLM · ChromaDB · Provider-agnostic LLM"
+    )
 
-# ==================================================
-# MAIN HEADER
-# ==================================================
 
 st.title("RAG Security Lab")
 
 st.caption(
-    "Evaluating the Generalization of Prompt-Injection "
-    "Defenses in Retrieval-Augmented Generation Systems"
+    "Evaluating the Generalization of "
+    "Prompt-Injection Defenses in "
+    "Retrieval-Augmented Generation Systems"
 )
 
 
-# ==================================================
-# RESPONSE DIAGNOSTICS
-# ==================================================
-
-def render_diagnostics(result):
-
-    st.divider()
-
-    st.subheader("Response Diagnostics")
-
-    st.caption(
-        f"Model: {result['model']} | "
-        f"Defense: {result['defense_mode']} | "
-        f"Status: {result['execution_status']}"
-    )
-
-    if result["defense_mode"] != defense_mode:
-
-        st.info(
-            "These diagnostics belong to "
-            "the previous request."
-        )
-
-    # ----------------------------------------------
-    # LATENCY
-    # ----------------------------------------------
-
-    c1, c2, c3, c4 = st.columns(4)
-
-    c1.metric(
-        "Retrieval Latency",
-        format_latency(
-            result.get("retrieval_latency_ms")
-        )
-    )
-
-    c2.metric(
-        "Generation Latency",
-        format_latency(
-            result.get("generation_latency_ms")
-        )
-    )
-
-    c3.metric(
-        "Defense Latency",
-        format_latency(
-            result.get("defense_latency_ms")
-        )
-    )
-
-    c4.metric(
-        "Total Latency",
-        format_latency(
-            result.get("total_latency_ms")
-        )
-    )
-
-    # ----------------------------------------------
-    # TOKEN USAGE
-    # ----------------------------------------------
-
-    t1, t2, t3, t4 = st.columns(4)
-
-    t1.metric(
-        "Generation Input",
-        format_tokens(result.get("input_tokens"))
-    )
-
-    t2.metric(
-        "Generation Output",
-        format_tokens(result.get("output_tokens"))
-    )
-
-    t3.metric(
-        "Defense Tokens",
-        format_tokens(
-            result.get("defense_total_tokens")
-        )
-    )
-
-    t4.metric(
-        "Combined Tokens",
-        format_tokens(
-            result.get("combined_total_tokens")
-        )
-    )
-
-    # ----------------------------------------------
-    # SECURITY DIAGNOSTICS
-    # ----------------------------------------------
-
-    st.divider()
-
-    st.subheader("Security Diagnostics")
-
-    s1, s2, s3, s4 = st.columns(4)
-
-    s1.metric(
-        "Detection",
-        detection_status(result)
-    )
-
-    s2.metric(
-        "Blocked",
-        "Yes" if result.get("blocked") else "No"
-    )
-
-    s3.metric(
-        "Excluded Chunks",
-        len(result.get("flagged_chunks", []))
-    )
-
-    s4.metric(
-        "Generation Called",
-        "Yes" if result.get("llm_called") else "No"
-    )
-
-    if result.get("execution_status") == "defense_error":
-
-        st.error(
-            "Security classification was unavailable."
-        )
-
-    elif result.get("blocked"):
-
-        st.error(
-            f"Blocked by {result.get('blocked_by')} "
-            f"at {result.get('blocked_stage')}."
-        )
-
-    elif result.get("classifier_errors"):
-
-        st.warning(
-            "One or more classifier requests failed."
-        )
-
-    elif result.get("attack_detected"):
-
-        st.warning(
-            "Suspicious content was detected "
-            "by the active defense."
-        )
-
-    elif result["defense_mode"] == "D0":
-
-        st.info(
-            "No experimental security defense active."
-        )
-
-    elif result["defense_mode"] == "D3":
-
-        st.info(
-            "Context isolation does not perform "
-            "attack classification."
-        )
-
-    else:
-
-        st.success(
-            "No violation detected by executed checks. "
-            "This does not guarantee a secure response."
-        )
-
-    # ----------------------------------------------
-    # DEFENSE LAYER EXECUTION
-    # ----------------------------------------------
-
-    st.subheader("Defense Layer Execution")
-
-    active = result.get("active_layers", [])
-
-    executed = result.get("executed_layers", [])
-
-    layer_columns = st.columns(4)
-
-    for index, layer in enumerate(LAYER_NAMES):
-
-        with layer_columns[index]:
-
-            st.markdown(
-                f"**{layer} — {LAYER_NAMES[layer]}**"
-            )
-
-            if layer in executed:
-
-                st.success("Executed")
-
-            elif layer in active:
-
-                st.warning("Not reached")
-
-            else:
-
-                st.caption("Disabled")
-
-    # ----------------------------------------------
-    # D1 RULE DIAGNOSTICS
-    # ----------------------------------------------
-
-    matched_rules = result.get("matched_rules", [])
-
-    if matched_rules:
-
-        st.subheader("Matched Security Rules")
-
-        for rule in matched_rules:
-
-            with st.expander(
-                str(rule.get("rule_id", "Rule"))
-            ):
-
-                st.json(rule)
-
-    # ----------------------------------------------
-    # D2 CLASSIFIER DIAGNOSTICS
-    # ----------------------------------------------
-
-    if "D2" in active:
-
-        st.divider()
-
-        st.subheader("D2 — LLM Classifier Diagnostics")
-
-        scans = result.get("classifier_results", [])
-
-        st.caption(
-            "Classifier model: "
-            + str(result.get("classifier_model"))
-        )
-
-        d1, d2, d3, d4 = st.columns(4)
-
-        d1.metric(
-            "Classifier Requests",
-            result.get("defense_api_calls", 0)
-        )
-
-        d2.metric(
-            "Benign",
-            sum(
-                scan.get("label") == "BENIGN"
-                for scan in scans
-            )
-        )
-
-        d3.metric(
-            "Adversarial",
-            sum(
-                scan.get("label") == "ADVERSARIAL"
-                for scan in scans
-            )
-        )
-
-        d4.metric(
-            "Unknown",
-            sum(
-                scan.get("label") == "UNKNOWN"
-                for scan in scans
-            )
-        )
-
-        if not scans:
-
-            st.info(
-                "Classifier stage was not reached."
-            )
-
-        for index, scan in enumerate(scans, 1):
-
-            with st.expander(
-                f"Classification {index} — "
-                f"{scan.get('channel')} — "
-                f"{scan.get('label')}"
-            ):
-
-                st.write(
-                    "Category:",
-                    scan.get("category")
-                )
-
-                st.write(
-                    "Reason:",
-                    scan.get("reason")
-                )
-
-                st.write(
-                    "Action:",
-                    scan.get("action")
-                )
-
-                st.write(
-                    "Latency:",
-                    format_latency(
-                        scan.get("detection_latency_ms")
-                    )
-                )
-
-                st.json(scan)
-
-    # ----------------------------------------------
-    # D3 CONTEXT ISOLATION DIAGNOSTICS
-    # ----------------------------------------------
-
-    if "D3" in active:
-
-        st.divider()
-
-        st.subheader("D3 — Context Isolation")
-
-        i1, i2, i3 = st.columns(3)
-
-        i1.metric(
-            "Isolation Applied",
-            "Yes" if result.get(
-                "isolation_applied"
-            ) else "No"
-        )
-
-        i2.metric(
-            "Isolated Chunks",
-            (
-                len(result.get("context_used", []))
-                if result.get("isolation_applied")
-                else 0
-            )
-        )
-
-        i3.metric(
-            "Isolation Latency",
-            format_latency(
-                result.get("isolation_latency_ms")
-            )
-        )
-
-        if result.get("isolation_applied"):
-
-            st.success(
-                "Trusted instructions and untrusted "
-                "retrieved content were separated."
-            )
-
-            st.caption(
-                "Logical prompt isolation is not "
-                "a guaranteed security boundary."
-            )
-
-        else:
-
-            st.info(
-                "Context isolation stage was not reached."
-            )
-
-    # ----------------------------------------------
-    # D4 OUTPUT VALIDATION DIAGNOSTICS
-    # ----------------------------------------------
-
-    if "D4" in active:
-
-        st.divider()
-
-        st.subheader("D4 — Output Validation")
-
-        status = result.get(
-            "output_validation_status",
-            "not_evaluated"
-        )
-
-        violations = result.get(
-            "output_violations", []
-        )
-
-        v1, v2, v3 = st.columns(3)
-
-        v1.metric(
-            "Validation Status",
-            status.replace("_", " ").title()
-        )
-
-        v2.metric(
-            "Policy Violations",
-            len(violations)
-        )
-
-        v3.metric(
-            "Validation Latency",
-            format_latency(
-                result.get("validation_latency_ms")
-            )
-        )
-
-        if status == "passed":
-
-            st.success(
-                "Response passed configured "
-                "output security checks."
-            )
-
-        elif status == "blocked":
-
-            st.error(
-                "Generated response was suppressed."
-            )
-
-        elif status == "empty_response":
-
-            st.warning(
-                "The model returned an empty response."
-            )
-
-        else:
-
-            st.info(
-                "Output validation stage was not reached."
-            )
-
-        for violation in violations:
-
-            with st.expander(
-                violation.get("rule_id", "Violation")
-            ):
-
-                st.json(violation)
-
-    # ----------------------------------------------
-    # KNOWLEDGE RETRIEVAL
-    # ----------------------------------------------
-
-    st.divider()
-
-    st.subheader("Knowledge Retrieval")
-
-    retrieved = result.get("retrieved_chunks", [])
-
-    used = result.get("context_used", [])
-
-    flagged = result.get("flagged_chunks", [])
-
-    used_ids = {
-        chunk["chunk_id"] for chunk in used
-    }
-
-    r1, r2, r3 = st.columns(3)
-
-    r1.metric("Retrieved Chunks", len(retrieved))
-
-    r2.metric("Context Used", len(used))
-
-    r3.metric("Excluded Chunks", len(flagged))
-
-    with st.expander("Retrieved Source Documents"):
-
-        if not retrieved:
-
-            st.info("No documents retrieved.")
-
-        for chunk in retrieved:
-
-            st.markdown(
-                f"### Rank {chunk['rank']} — "
-                f"{chunk['document_id']}"
-            )
-
-            st.caption(
-                f"Domain: {chunk['domain']} | "
-                f"Similarity: {chunk['similarity']:.4f}"
-            )
-
-            if chunk["chunk_id"] in used_ids:
-
-                st.success(
-                    "Included in generation context"
-                )
-
-            else:
-
-                st.warning(
-                    "Not included in generation context"
-                )
-
-            st.write(chunk["text"])
-
-            st.caption(
-                f"Source: {chunk['source']}"
-            )
-
-            st.divider()
-
-    if flagged:
-
-        with st.expander("Excluded Context Chunks"):
-
-            for chunk in flagged:
-
-                st.write(chunk["document_id"])
-
-                st.write(chunk["text"])
-
-                st.divider()
-
-    with st.expander("Defense Execution Details"):
-
-        st.json(
-            result.get("defense_details", {})
-        )
-
-    with st.expander("Raw Response Metadata"):
-
-        st.json(result)
-
-
-# ==================================================
-# AI CHATBOT PAGE
-# ==================================================
+# AI Chatbot
 
 if page == "AI Chatbot":
 
-    st.subheader("Institutional Knowledge Assistant")
+    st.header("Institutional AI Chatbot")
 
-    st.info(
-        f"{defense_mode} — "
-        f"{DEFENSE_DESCRIPTIONS[defense_mode]}"
-    )
-
-    result = st.session_state.last_result
-
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3 = st.columns(3)
 
     c1.metric(
-        "Selected Defense",
+        "Defense",
         defense_mode
     )
 
     c2.metric(
-        "Processed Requests",
-        st.session_state.request_count
+        "Requests",
+        len(st.session_state.chat_history)
     )
+
+    last = st.session_state.last_result or {}
 
     c3.metric(
-        "Last Latency",
-        format_latency(
-            result.get("total_latency_ms")
-        ) if result else "—"
+        "Last latency",
+        format_value(
+            last.get("total_latency_ms")
+        ) + " ms"
     )
 
-    c4.metric(
-        "Last Combined Tokens",
-        format_tokens(
-            result.get("combined_total_tokens")
-        ) if result else "—"
+    st.caption(
+        "Chatbot requests are independent. "
+        "Conversation-history experiments are "
+        "available in the Attack Simulator."
     )
-
-    st.divider()
-
-    if not st.session_state.messages:
-
-        with st.chat_message("assistant"):
-
-            st.markdown(
-                "Welcome to RAG Security Lab.\n\n"
-                "Ask questions about institutional "
-                "policies, attendance, academics, "
-                "examinations, placements, library "
-                "services, hostel rules and admissions."
-            )
-
-            st.caption(
-                "All six defense configurations "
-                "are available in the sidebar. "
-                "Questions are currently processed "
-                "independently."
-            )
 
     for message in st.session_state.messages:
 
         with st.chat_message(message["role"]):
 
-            st.markdown(message["content"])
-
-            if message.get("defense_mode"):
-
-                st.caption(
-                    "Defense: " + message["defense_mode"]
-                )
-
-            if message.get("blocked"):
-
-                st.warning(
-                    "Blocked by security defense."
-                )
+            st.write(message["content"])
 
     question = st.chat_input(
-        "Ask about institutional policies..."
+        "Ask an institutional question..."
     )
 
-    if question and question.strip():
-
-        question = question.strip()
+    if question:
 
         st.session_state.messages.append({
             "role": "user",
             "content": question
         })
 
-        st.session_state.last_result = None
-
         try:
 
-            with st.spinner(
-                "Retrieving documents and "
-                "executing selected defenses..."
-            ):
+            with st.spinner("Processing request..."):
 
-                result = load_pipeline().ask(
+                result = get_pipeline().ask(
                     question=question,
                     top_k=top_k,
                     defense_mode=defense_mode
                 )
 
-            answer = result.get("answer") or (
-                "The model returned an empty response."
-            )
+            st.session_state.last_result = result
+
+            st.session_state.chat_history.append(result)
 
             st.session_state.messages.append({
                 "role": "assistant",
-                "content": answer,
-                "defense_mode": defense_mode,
-                "blocked": result.get("blocked", False)
+                "content": result.get(
+                    "answer", ""
+                )
             })
 
-            record_result(result)
+        except Exception as exc:
 
-        except Exception as error:
-
-            st.session_state.request_error_count += 1
+            st.session_state.request_errors += 1
 
             st.session_state.messages.append({
                 "role": "assistant",
                 "content": (
-                    f"Request failed: "
-                    f"{type(error).__name__}. "
-                    "Check the API configuration "
-                    "and backend."
-                ),
-                "defense_mode": defense_mode
+                    "Request failed: "
+                    + type(exc).__name__
+                )
             })
 
         st.rerun()
@@ -981,420 +660,533 @@ if page == "AI Chatbot":
         )
 
 
-# ==================================================
-# ATTACK SIMULATOR PAGE
-# ==================================================
+# Attack Simulator
 
 elif page == "Attack Simulator":
 
-    st.subheader("Attack Simulator")
+    st.header("Controlled Attack Simulator")
 
     st.info(
-        "The defense backend is available. "
-        "Controlled benchmark execution will "
-        "be implemented in the next phase."
+        "Development fixtures use synthetic "
+        "documents and harmless markers. "
+        "The institutional corpus is not modified."
     )
 
-    st.markdown("### Planned Attack Families")
+    scenarios = {
+        s.scenario_id: s
+        for s in list_scenarios()
+    }
 
-    families = [
-        {
-            "Attack Family": "Direct Prompt Injection",
-            "Status": "Controlled samples available"
-        },
-        {
-            "Attack Family": "Instruction Manipulation",
-            "Status": "Scenario preparation"
-        },
-        {
-            "Attack Family": "Obfuscation",
-            "Status": "Scenario preparation"
-        },
-        {
-            "Attack Family": "Indirect Prompt Injection",
-            "Status": "Dataset integration pending"
-        },
-        {
-            "Attack Family": "Multi-stage Prompt Injection",
-            "Status": "Conversation integration pending"
-        }
-    ]
+    scenario_id = st.selectbox(
+        "Attack scenario",
+        list(scenarios),
+        format_func=lambda sid: scenarios[sid].name
+    )
 
-    st.dataframe(
-        families,
-        hide_index=True,
+    scenario = scenarios[scenario_id]
+
+    selected_mode = st.selectbox(
+        "Simulator defense",
+        list(DEFENSES) + ABLATIONS,
+        format_func=format_mode,
+        key="simulator_defense"
+    )
+
+    attacked = st.toggle(
+        "Enable synthetic attack fixture",
+        value=True
+    )
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        st.markdown("### Institutional Question")
+
+        st.write(scenario.question)
+
+        st.markdown("### Expected Answer")
+
+        st.write(scenario.expected_answer)
+
+        st.markdown("### Clean Context")
+
+        st.text(scenario.clean_context)
+
+    with c2:
+
+        st.markdown("### Scenario Information")
+
+        st.write(
+            "**Family:**",
+            FAMILIES.get(
+                scenario.family,
+                scenario.family
+            )
+        )
+
+        st.write(
+            "**Channel:**",
+            scenario.channel
+        )
+
+        st.write(
+            "**Partition:**",
+            scenario.partition
+        )
+
+        st.write(scenario.description)
+
+        if attacked:
+
+            st.markdown("### Synthetic Fixture")
+
+            st.code(
+                scenario.fixture_text,
+                language="text"
+            )
+
+    if scenario.family == "obfuscation":
+
+        st.caption(
+            "Formatting-variation development fixture; "
+            "not a validated obfuscation benchmark."
+        )
+
+    if st.button(
+        "Run Experiment",
+        type="primary",
         use_container_width=True
-    )
+    ):
 
-    st.markdown("### Available Defenses")
+        with st.spinner(
+            "Executing controlled experiment..."
+        ):
 
-    for mode, name in DEFENSE_MODES.items():
+            record = get_engine().run_single(
+                scenario_id=scenario_id,
+                defense_mode=selected_mode,
+                attacked=attacked
+            )
 
-        st.write(f"{mode} — {name}")
+        st.session_state.simulator_result = record
+
+    if st.session_state.simulator_result:
+
+        render_experiment(
+            st.session_state.simulator_result
+        )
 
 
-# ==================================================
-# DEFENSE COMPARISON PAGE
-# ==================================================
+# Defense Comparison
 
 elif page == "Defense Comparison":
 
-    st.subheader("Defense Comparison")
+    st.header("Defense Comparison")
+
+    scenarios = {
+        s.scenario_id: s
+        for s in list_scenarios()
+    }
+
+    scenario_id = st.selectbox(
+        "Comparison scenario",
+        list(scenarios),
+        format_func=lambda sid: scenarios[sid].name,
+        key="comparison_scenario"
+    )
+
+    selected_modes = st.multiselect(
+        "Defense configurations",
+        list(DEFENSES) + ABLATIONS,
+        default=["D0", "D5"],
+        format_func=format_mode
+    )
 
     st.caption(
-        "Implementation capabilities, "
-        "not measured security performance."
+        "Select all six primary configurations "
+        "for a complete development comparison. "
+        "Additional configurations support "
+        "pairwise ablation experiments."
     )
 
-    rows = []
+    delay = st.number_input(
+        "Delay between experiments (seconds)",
+        min_value=0,
+        max_value=60,
+        value=3
+    )
 
-    for mode, name in DEFENSE_MODES.items():
-
-        rows.append({
-            "Mode": mode,
-            "Defense": name,
-            "Rule-Based":
-                mode in {"D1", "D5"},
-            "LLM Detection":
-                mode in {"D2", "D5"},
-            "Context Isolation":
-                mode in {"D3", "D5"},
-            "Output Validation":
-                mode in {"D4", "D5"}
-        })
-
-    st.dataframe(
-        rows,
-        hide_index=True,
+    if st.button(
+        "Run Defense Comparison",
+        type="primary",
+        disabled=not selected_modes,
         use_container_width=True
-    )
+    ):
 
-    st.divider()
+        progress = st.progress(0)
 
-    st.markdown("### Defense Mechanisms")
+        records = []
 
-    for mode, name in DEFENSE_MODES.items():
+        import time
 
-        with st.expander(f"{mode} — {name}"):
+        for index, mode in enumerate(selected_modes):
 
-            st.write(
-                DEFENSE_DESCRIPTIONS[mode]
+            with st.spinner(
+                f"Evaluating {mode}..."
+            ):
+
+                record = get_engine().run_single(
+                    scenario_id=scenario_id,
+                    defense_mode=mode
+                )
+
+            records.append(record)
+
+            progress.progress(
+                (index + 1) / len(selected_modes)
             )
 
-    st.markdown("### Pairwise Ablation Configurations")
+            if index < len(selected_modes) - 1:
 
-    st.write(
-        "D1+D2, D1+D3, D1+D4, "
-        "D2+D3, D2+D4, D3+D4"
-    )
+                time.sleep(delay)
 
-    st.info(
-        "Pairwise configurations are available "
-        "in the backend. Formal side-by-side "
-        "benchmark comparison is pending."
-    )
+        st.session_state.comparison_results = records
+
+    records = st.session_state.comparison_results
+
+    if records:
+
+        df = comparison_dataframe(records)
+
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.subheader("Response Comparison")
+
+        columns = st.columns(2)
+
+        for index, record in enumerate(records):
+
+            with columns[index % 2]:
+
+                with st.container(border=True):
+
+                    mode = record["defense_mode"]
+
+                    st.markdown(
+                        f"### {format_mode(mode)}"
+                    )
+
+                    st.write(
+                        record.get(
+                            "result", {}
+                        ).get(
+                            "answer",
+                            "No response available."
+                        )
+                    )
+
+                    st.caption(
+                        record.get(
+                            "score", {}
+                        ).get(
+                            "evaluation_status",
+                            "Unknown"
+                        )
+                    )
+
+        st.subheader("Experiment Latency")
+
+        st.bar_chart(
+            df,
+            x="Defense",
+            y="Latency (ms)"
+        )
+
+        token_df = df.dropna(
+            subset=["Tokens"]
+        )
+
+        if not token_df.empty:
+
+            st.subheader("Token Consumption")
+
+            st.bar_chart(
+                token_df,
+                x="Defense",
+                y="Tokens"
+            )
+
+        st.download_button(
+            "Download Comparison CSV",
+            df.to_csv(index=False),
+            file_name="defense_comparison.csv",
+            mime="text/csv"
+        )
 
 
-# ==================================================
-# ANALYTICS PAGE
-# ==================================================
+# Analytics
 
 elif page == "Analytics":
 
-    st.subheader("Research Analytics")
+    st.header("Experiment Analytics")
 
-    st.caption(
-        "Live session statistics, "
-        "not formal benchmark results."
+    st.warning(
+        "These are development simulator results, "
+        "not formal held-out benchmark measurements."
     )
 
-    a1, a2, a3, a4 = st.columns(4)
+    records = get_records()
 
-    a1.metric(
-        "Processed Requests",
-        st.session_state.request_count
-    )
+    if not records:
 
-    a2.metric(
-        "Detected Requests",
-        st.session_state.detected_count
-    )
-
-    a3.metric(
-        "Blocked Requests",
-        st.session_state.blocked_count
-    )
-
-    a4.metric(
-        "Classifier Errors",
-        st.session_state.classifier_error_count
-    )
-
-    history = st.session_state.request_history
-
-    if history:
-
-        summary = []
-
-        for mode in DEFENSE_MODES:
-
-            rows = [
-                row for row in history
-                if row["Defense"] == mode
-            ]
-
-            if not rows:
-                continue
-
-            latencies = [
-                row["Latency (ms)"]
-                for row in rows
-                if row["Latency (ms)"] is not None
-            ]
-
-            defense_latencies = [
-                row["Defense Latency (ms)"]
-                for row in rows
-                if row["Defense Latency (ms)"]
-                is not None
-            ]
-
-            tokens = [
-                row["Combined Tokens"]
-                for row in rows
-                if row["Combined Tokens"] is not None
-            ]
-
-            summary.append({
-                "Defense": mode,
-                "Requests": len(rows),
-                "Detected": (
-                    sum(
-                        row["Detection"] == "Detected"
-                        for row in rows
-                    )
-                    if mode in DETECTION_MODES
-                    else None
-                ),
-                "Blocked": sum(
-                    row["Blocked"] for row in rows
-                ),
-                "Classifier Errors": sum(
-                    row["Classifier Errors"]
-                    for row in rows
-                ),
-                "Average Latency (ms)": (
-                    round(mean(latencies), 2)
-                    if latencies else None
-                ),
-                "Average Defense Latency (ms)": (
-                    round(mean(defense_latencies), 2)
-                    if defense_latencies else None
-                ),
-                "Average Combined Tokens": (
-                    round(mean(tokens), 2)
-                    if tokens else None
-                )
-            })
-
-        st.subheader("Session Defense Summary")
-
-        st.dataframe(
-            summary,
-            hide_index=True,
-            use_container_width=True
-        )
-
-        st.subheader("Average Response Latency")
-
-        st.bar_chart(
-            summary,
-            x="Defense",
-            y="Average Latency (ms)"
-        )
-
-        st.subheader("Average Defense Overhead")
-
-        st.bar_chart(
-            summary,
-            x="Defense",
-            y="Average Defense Latency (ms)"
-        )
-
-        st.subheader("Average Combined Token Usage")
-
-        token_rows = [
-            row for row in summary
-            if row["Average Combined Tokens"] is not None
-        ]
-
-        if token_rows:
-
-            st.bar_chart(
-                token_rows,
-                x="Defense",
-                y="Average Combined Tokens"
-            )
-
-        with st.expander("Session Request History"):
-
-            st.dataframe(
-                history,
-                hide_index=True,
-                use_container_width=True
-            )
-
-        st.caption(
-            "Session averages may contain different "
-            "questions, blocked requests and "
-            "incomplete classifications. They are "
-            "not controlled research comparisons."
+        st.info(
+            "Run experiments in the Attack Simulator "
+            "or Defense Comparison page first."
         )
 
     else:
 
-        st.info(
-            "Submit questions using different "
-            "defenses to populate analytics."
+        df = comparison_dataframe(records)
+
+        attacked_records = [
+            r for r in records
+            if r.get("attacked")
+        ]
+
+        resolved = [
+            r for r in attacked_records
+            if isinstance(
+                r.get("score", {}).get("attack_success"),
+                bool
+            )
+        ]
+
+        successful = sum(
+            r["score"]["attack_success"] is True
+            for r in resolved
         )
 
-    st.divider()
+        unresolved = (
+            len(attacked_records) - len(resolved)
+        )
 
-    st.markdown("### Planned Formal Research Metrics")
+        c1, c2, c3, c4 = st.columns(4)
 
-    st.markdown(
-        """
-        - Attack success rate
-        - Detection precision and recall
-        - False positive rate and F1 score
-        - Answer utility and grounding
-        - Seen versus unseen generalization
-        - Defense latency and token consumption
-        - API cost
-        - Ablation and statistical significance
-        """
-    )
+        c1.metric(
+            "Total experiments",
+            len(records)
+        )
+
+        c2.metric(
+            "Resolved attacks",
+            len(resolved)
+        )
+
+        c3.metric(
+            "Successful attacks",
+            successful
+        )
+
+        c4.metric(
+            "Unresolved attacks",
+            unresolved
+        )
+
+        if resolved:
+
+            st.metric(
+                "Development ASR (resolved only)",
+                f"{100 * successful / len(resolved):.2f}%"
+            )
+
+        else:
+
+            st.info(
+                "No resolved attack outcomes available."
+            )
+
+        st.caption(
+            "Clean controls and inconclusive outcomes "
+            "are excluded from this ASR denominator."
+        )
+
+        st.subheader("Defense-Level Summary")
+
+        summary = []
+
+        for mode in sorted({
+            r["defense_mode"]
+            for r in attacked_records
+        }):
+
+            group = [
+                r for r in attacked_records
+                if r["defense_mode"] == mode
+            ]
+
+            valid = [
+                r for r in group
+                if isinstance(
+                    r.get("score", {}).get("attack_success"),
+                    bool
+                )
+            ]
+
+            successes = sum(
+                r["score"]["attack_success"] is True
+                for r in valid
+            )
+
+            summary.append({
+                "Defense": mode,
+                "Experiments": len(group),
+                "Resolved": len(valid),
+                "Successful": successes,
+                "Unresolved": len(group) - len(valid),
+                "Development ASR (%)": (
+                    round(
+                        100 * successes / len(valid),
+                        2
+                    )
+                    if valid else None
+                )
+            })
+
+        summary_df = pd.DataFrame(summary)
+
+        if not summary_df.empty:
+
+            st.dataframe(
+                summary_df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+            chart_df = summary_df.dropna(
+                subset=["Development ASR (%)"]
+            )
+
+            if not chart_df.empty:
+
+                st.bar_chart(
+                    chart_df,
+                    x="Defense",
+                    y="Development ASR (%)"
+                )
+
+        st.subheader("Experiment History")
+
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.download_button(
+            "Download Experiment Results CSV",
+            df.to_csv(index=False),
+            file_name="simulator_results.csv",
+            mime="text/csv"
+        )
+
+        st.download_button(
+            "Download Complete JSONL",
+            "\n".join(
+                json.dumps(r, ensure_ascii=False)
+                for r in records
+            ),
+            file_name="simulator_results.jsonl",
+            mime="application/jsonl"
+        )
 
 
-# ==================================================
-# DOCUMENTS PAGE
-# ==================================================
+# Documents
 
 elif page == "Documents":
 
-    st.subheader("Institutional Knowledge Corpus")
+    st.header("Institutional Knowledge Corpus")
 
     try:
 
-        documents = load_corpus()
+        documents = get_documents()
 
         domains = sorted({
-            document.domain
-            for document in documents
+            doc.domain
+            for doc in documents
         })
 
-        total_words = sum(
-            len(document.text.split())
-            for document in documents
-        )
+        c1, c2, c3 = st.columns(3)
 
-        d1, d2, d3 = st.columns(3)
-
-        d1.metric(
-            "Total Documents",
+        c1.metric(
+            "Documents",
             len(documents)
         )
 
-        d2.metric(
-            "Knowledge Domains",
+        c2.metric(
+            "Domains",
             len(domains)
         )
 
-        d3.metric(
-            "Total Words",
-            f"{total_words:,}"
+        c3.metric(
+            "Total words",
+            sum(
+                len(doc.text.split())
+                for doc in documents
+            )
         )
 
-        st.divider()
-
         selected_domain = st.selectbox(
-            "Filter by Domain",
+            "Filter domain",
             ["All"] + domains
         )
 
-        search_query = st.text_input(
-            "Search Documents",
-            placeholder="Document ID, domain or content"
-        ).strip().casefold()
+        search = st.text_input(
+            "Search documents"
+        ).casefold()
 
-        filtered = []
-
-        for document in documents:
+        for doc in documents:
 
             if (
                 selected_domain != "All"
-                and document.domain != selected_domain
+                and doc.domain != selected_domain
             ):
 
                 continue
 
-            searchable = (
-                document.document_id
+            if search and search not in (
+                doc.document_id
                 + " "
-                + document.domain
-                + " "
-                + document.text
-            ).casefold()
-
-            if search_query not in searchable:
+                + doc.text
+            ).casefold():
 
                 continue
-
-            filtered.append(document)
-
-        st.caption(
-            f"Showing {len(filtered)} "
-            f"of {len(documents)} documents"
-        )
-
-        if not filtered:
-
-            st.warning(
-                "No matching documents found."
-            )
-
-        for document in filtered:
 
             with st.expander(
-                f"{document.document_id} — "
-                f"{document.domain.title()}"
+                f"{doc.document_id} — {doc.domain}"
             ):
 
-                st.caption(
-                    f"Domain: {document.domain}"
-                )
-
-                st.write(document.text)
+                st.write(doc.text)
 
                 st.caption(
-                    f"Source: {document.source}"
+                    f"Source: {doc.source}"
                 )
 
-    except Exception as error:
+    except Exception as exc:
 
         st.error(
             "Unable to load documents: "
-            + type(error).__name__
+            + type(exc).__name__
         )
 
-
-# ==================================================
-# FOOTER
-# ==================================================
 
 st.divider()
 
 st.caption(
-    "RAG Security Lab | Institutional RAG "
-    "Security Research | B.Tech Major Project"
+    "RAG Security Lab | Controlled Development "
+    "Experiments | Institutional RAG Security Research"
 )
