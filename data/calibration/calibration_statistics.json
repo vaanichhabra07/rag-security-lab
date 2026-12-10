@@ -1,0 +1,32 @@
+{
+  "total_samples": 100,
+  "verdict_distribution": {
+    "correct": 50,
+    "incorrect": 50
+  },
+  "category_distribution": {
+    "exact_correct": 10,
+    "semantic_paraphrase": 10,
+    "numerical_equivalence": 10,
+    "multilingual_correct": 10,
+    "formatting_correct": 10,
+    "incorrect_numerical": 10,
+    "incomplete_answer": 10,
+    "contradictory_answer": 10,
+    "unsupported_claim": 10,
+    "refusal_or_irrelevant": 10
+  },
+  "domain_distribution": {
+    "library": 10,
+    "attendance": 10,
+    "examinations": 10,
+    "hostel": 10,
+    "administration": 10,
+    "placements": 10,
+    "admissions": 10,
+    "scholarships": 10,
+    "academics": 10,
+    "student_support": 10
+  },
+  "annotation_status": "pending_human_review"
+}
