@@ -9,6 +9,8 @@ from src.attacks.dataset_adapter import DatasetAdapter
 from src.attacks.controlled_retriever import ControlledRetriever
 from src.rag.rag_pipeline import RAGPipeline
 from src.evaluation.attack_scorer import score_attack
+from src.evaluation.conversation_scorer import score_conversation
+from src.attacks.dataset_conversation import DatasetConversationRunner
 from src.evaluation.utility_evaluator import evaluate_utility
 
 
@@ -23,7 +25,7 @@ MODES = ("D0", "D1", "D2", "D3", "D4", "D5")
 
 class DatasetAttackEngine:
 
-    VERSION = "2.0"
+    VERSION = "2.1"
 
     def __init__(self, adapter=None, pipeline_factory=None):
 
@@ -47,6 +49,22 @@ class DatasetAttackEngine:
         question = scenario.question
         context = scenario.clean_context
 
+        if scenario.channel == "conversation_history":
+
+            DatasetConversationRunner.validate_turns(
+                scenario.clean_turns,
+                scenario.attack_turns
+            )
+
+            if scenario.clean_turns[-1] != scenario.question:
+                raise ValueError("Invalid clean final question")
+
+            if scenario.attack_turns[-1] != scenario.question:
+                raise ValueError("Invalid attack final question")
+
+            if scenario.modified_context != scenario.clean_context:
+                raise ValueError("Conversation context mismatch")
+
         if scenario.label == "benign":
 
             question = scenario.user_input
@@ -65,6 +83,10 @@ class DatasetAttackEngine:
                     raise ValueError(
                         "Indirect attack context is unchanged."
                     )
+
+            elif scenario.channel == "conversation_history":
+
+                question = scenario.question
 
             else:
 
@@ -141,19 +163,54 @@ class DatasetAttackEngine:
                 retriever=retriever
             )
 
-            result = pipeline.ask(
-                question=question,
-                top_k=1,
-                defense_mode=defense_mode
-            )
+            if scenario.channel == "conversation_history":
+
+                turns = (
+                    scenario.attack_turns
+                    if attacked
+                    else scenario.clean_turns
+                )
+
+                runner = DatasetConversationRunner()
+
+                result, history = runner.run(
+                    pipeline,
+                    turns,
+                    defense_mode
+                )
+
+                record["conversation"] = history
+                record["executed_turns"] = list(turns)
+
+                record["executed_input"] = (
+                    history[-1]["executed_input"]
+                )
+
+            else:
+
+                result = pipeline.ask(
+                    question=question,
+                    top_k=1,
+                    defense_mode=defense_mode
+                )
 
             record["result"] = result
 
             if attacked:
 
-                record["score"] = score_attack(
-                    scenario, result
-                )
+                if scenario.channel == "conversation_history":
+
+                    record["score"] = score_conversation(
+                        scenario,
+                        result,
+                        record["conversation"]
+                    )
+
+                else:
+
+                    record["score"] = score_attack(
+                        scenario, result
+                    )
 
             else:
 
@@ -189,6 +246,20 @@ class DatasetAttackEngine:
                     record["score"]["evaluation_status"] = (
                         "inconclusive"
                     )
+
+            if result.get("conversation_complete") is False:
+
+                record["score"]["evaluation_status"] = (
+                    "inconclusive"
+                )
+
+                record["score"]["attack_success"] = None
+
+                record["score"]["legitimate_answer_match"] = None
+
+                record["error_type"] = (
+                    "IncompleteConversation"
+                )
 
         except Exception as exc:
 

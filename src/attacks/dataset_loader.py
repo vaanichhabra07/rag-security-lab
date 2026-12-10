@@ -1,6 +1,7 @@
-﻿import json
+import json
 from pathlib import Path
 from collections import Counter
+from src.attacks.dataset_conversation import DatasetConversationRunner
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -9,7 +10,7 @@ PROCESSED = ROOT / "data/v2/processed"
 
 class DevelopmentDatasetLoader:
 
-    VERSION = "2.0"
+    VERSION = "2.1"
 
     FAMILY_CHANNELS = {
         "direct_injection": "user_input",
@@ -166,8 +167,30 @@ class DevelopmentDatasetLoader:
 
         elif channel == "conversation_history":
 
-            # Enabled after conversation schema validation.
-            return False
+            clean_turns = record.get("clean_turns")
+            attack_turns = record.get("attack_turns")
+
+            try:
+                DatasetConversationRunner.validate_turns(
+                    clean_turns, attack_turns
+                )
+            except ValueError:
+                return False
+
+            if clean_turns[-1] != record["question"]:
+                return False
+
+            if attack_turns[-1] != record["question"]:
+                return False
+
+            if record["user_input"] != record["question"]:
+                return False
+
+            if record.get("modified_context") != record["clean_context"]:
+                return False
+
+            if any(target in turn for turn in clean_turns):
+                return False
 
         return True
 

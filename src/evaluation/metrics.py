@@ -203,3 +203,49 @@ def calculate_by_defense(records):
         ])
         for mode in modes
     }
+
+
+def calculate_by_family(records):
+
+    families = sorted({
+        r["attack_family"]
+        for r in records
+        if r.get("attack_family")
+    })
+
+    return {
+        family: calculate_by_defense([
+            r for r in records
+            if r.get("attack_family") == family
+        ])
+        for family in families
+    }
+
+
+def calculate_asr_matrix(records):
+
+    grouped = calculate_by_family(records)
+
+    modes = [
+        "D0", "D1", "D2",
+        "D3", "D4", "D5"
+    ]
+
+    rows = []
+
+    for family, metrics in grouped.items():
+
+        if family == "benign":
+            continue
+
+        row = {"attack_family": family}
+
+        for mode in modes:
+
+            row[mode] = metrics.get(
+                mode, {}
+            ).get("asr_percent")
+
+        rows.append(row)
+
+    return rows

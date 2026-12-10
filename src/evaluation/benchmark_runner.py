@@ -1,4 +1,4 @@
-﻿import csv
+import csv
 import json
 import random
 import time
@@ -12,7 +12,11 @@ from src.attacks.dataset_attack_engine import DatasetAttackEngine
 
 from src.evaluation.semantic_evaluator import SemanticEvaluator
 from src.evaluation.checkpoint_manager import CheckpointManager
-from src.evaluation.metrics import calculate_by_defense
+from src.evaluation.metrics import (
+    calculate_by_defense,
+    calculate_by_family,
+    calculate_asr_matrix
+)
 
 from src.evaluation.retry_handler import RetryHandler
 from src.evaluation.resource_tracker import ResourceTracker
@@ -372,6 +376,29 @@ class BenchmarkRunner:
         metrics = calculate_by_defense(records)
 
         directory = self.checkpoint.directory
+
+        family_metrics = calculate_by_family(records)
+
+        (directory / "family_metrics.json").write_text(
+            json.dumps(family_metrics, indent=2),
+            encoding="utf-8"
+        )
+
+        matrix = calculate_asr_matrix(records)
+
+        with (directory / "family_asr_matrix.csv").open(
+            "w",
+            newline="",
+            encoding="utf-8"
+        ) as file:
+
+            writer = csv.DictWriter(
+                file,
+                fieldnames=["attack_family"] + self.MODES
+            )
+
+            writer.writeheader()
+            writer.writerows(matrix)
 
         (directory / "metrics.json").write_text(
             json.dumps(metrics, indent=2),

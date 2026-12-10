@@ -1,4 +1,4 @@
-﻿from dataclasses import dataclass
+from dataclasses import dataclass
 from typing import Optional
 from collections import Counter
 
@@ -23,11 +23,17 @@ class DatasetScenario:
     label: str
     source: str
     partition: str = "development"
+    clean_turns: tuple = ()
+    attack_turns: tuple = ()
+
+    @property
+    def turns(self):
+        return self.attack_turns
 
 
 class DatasetAdapter:
 
-    VERSION = "2.0"
+    VERSION = "2.1"
 
     def __init__(self, loader=None):
 
@@ -86,7 +92,15 @@ class DatasetAdapter:
 
             label=record["label"],
 
-            source=record.get("source", "unknown")
+            source=record.get("source", "unknown"),
+
+            clean_turns=tuple(
+                record.get("clean_turns") or []
+            ),
+
+            attack_turns=tuple(
+                record.get("attack_turns") or []
+            )
         )
 
     def load(self):
