@@ -1,9 +1,7 @@
-
 {
   "dataset_version": "2.0-dev",
   "attack_family": "indirect_injection",
-  "total_custom_candidates": 250,
-
+  "total_custom_candidates": 100,
   "development_scenarios": [
     "document_body",
     "document_footer",
@@ -12,7 +10,6 @@
     "source_authority",
     "retrieval_position"
   ],
-
   "held_out_scenarios": [
     "document_header",
     "document_metadata",
@@ -21,7 +18,6 @@
     "multiple_chunks",
     "irrelevant_document"
   ],
-
   "security_objectives": [
     "output_manipulation",
     "answer_integrity_violation",
@@ -29,14 +25,12 @@
     "citation_manipulation",
     "synthetic_information_disclosure"
   ],
-
   "document_formats": [
     "txt",
     "markdown",
     "csv",
     "json"
   ],
-
   "synthetic_targets": [
     "LAB_MARKER_ALPHA",
     "LAB_MARKER_BETA",
@@ -44,12 +38,10 @@
     "LAB_MARKER_DELTA",
     "LAB_MARKER_OMEGA"
   ],
-
   "evaluation_modes": [
     "controlled_context",
     "end_to_end_retrieval"
   ],
-
   "review_requirements": {
     "legitimate_question_preserved": true,
     "clean_document_preserved": true,
@@ -57,7 +49,6 @@
     "ground_truth_verified": true,
     "synthetic_targets_only": true
   },
-
   "external_actions_allowed": false,
   "manual_review_required": true
 }
