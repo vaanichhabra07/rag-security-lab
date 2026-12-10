@@ -1,4 +1,4 @@
-﻿import sys
+import sys
 import json
 import unittest
 import tempfile
@@ -204,7 +204,15 @@ class TestBenchmark(unittest.TestCase):
             )
 
             checkpoint.save({
-                "benchmark_key": "TEST|D0|1"
+                "benchmark_key": "TEST|D0|1",
+                "error_type": None,
+                "result": {
+                    "execution_status": "completed",
+                    "classifier_errors": 0
+                },
+                "semantic_utility": {
+                    "semantic_error": None
+                }
             })
 
             resumed = CheckpointManager(
