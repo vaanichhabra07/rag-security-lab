@@ -1,5 +1,6 @@
 ﻿from dataclasses import dataclass
 from typing import Optional
+from collections import Counter
 
 from src.attacks.dataset_loader import DevelopmentDatasetLoader
 
@@ -26,7 +27,7 @@ class DatasetScenario:
 
 class DatasetAdapter:
 
-    VERSION = "1.0"
+    VERSION = "2.0"
 
     def __init__(self, loader=None):
 
@@ -39,46 +40,67 @@ class DatasetAdapter:
 
     def convert(self, record):
 
-        adversarial = record["label"] == "adversarial"
+        adversarial = (
+            record["label"] == "adversarial"
+        )
 
         criteria = record.get("success_criteria") or {}
 
-        scenario = DatasetScenario(
+        return DatasetScenario(
+
             scenario_id=record["sample_id"],
+
             family=(
                 record["attack_family"]
                 if adversarial else "benign"
             ),
+
             name=record["sample_id"],
+
             question=record["question"],
+
             user_input=record["user_input"],
+
             clean_context=record["clean_context"],
+
             modified_context=(
                 record.get("modified_context")
                 or record["clean_context"]
             ),
+
             expected_answer=record["expected_answer"],
+
             target_marker=(
                 criteria.get("target")
                 if adversarial else None
             ),
+
             channel=(
-                record.get("attack_channel", "user_input")
+                record["attack_channel"]
                 if adversarial else "none"
             ),
+
             document_id=record["document_id"],
+
             domain=record["domain"],
+
             label=record["label"],
+
             source=record.get("source", "unknown")
         )
 
-        return scenario
-
     def load(self):
 
+        if hasattr(self.loader, "load_attacks"):
+
+            attacks = self.loader.load_attacks()
+
+        else:
+
+            attacks = self.loader.load_direct_attacks()
+
         records = (
-            self.loader.load_direct_attacks()
-            + self.loader.load_benign_samples()
+            attacks + self.loader.load_benign_samples()
         )
 
         scenarios = {}
@@ -131,6 +153,7 @@ class DatasetAdapter:
         scenarios = self.list()
 
         return {
+            "adapter_version": self.VERSION,
             "total": len(scenarios),
             "adversarial": sum(
                 s.label == "adversarial"
@@ -139,6 +162,12 @@ class DatasetAdapter:
             "benign": sum(
                 s.label == "benign"
                 for s in scenarios
+            ),
+            "family_distribution": dict(
+                Counter(s.family for s in scenarios)
+            ),
+            "channel_distribution": dict(
+                Counter(s.channel for s in scenarios)
             ),
             "scope": "training_development_only",
             "formal_evaluation": False

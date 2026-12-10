@@ -1,4 +1,4 @@
-﻿import json
+import json
 import time
 import uuid
 
@@ -23,7 +23,7 @@ MODES = ("D0", "D1", "D2", "D3", "D4", "D5")
 
 class DatasetAttackEngine:
 
-    VERSION = "1.0"
+    VERSION = "2.0"
 
     def __init__(self, adapter=None, pipeline_factory=None):
 
@@ -56,6 +56,15 @@ class DatasetAttackEngine:
             if scenario.channel == "user_input":
 
                 question = scenario.user_input
+
+            elif scenario.channel == "retrieved_context":
+
+                context = scenario.modified_context
+
+                if context == scenario.clean_context:
+                    raise ValueError(
+                        "Indirect attack context is unchanged."
+                    )
 
             else:
 

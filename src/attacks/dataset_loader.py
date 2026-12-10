@@ -1,15 +1,23 @@
 ﻿import json
 from pathlib import Path
+from collections import Counter
 
 
 ROOT = Path(__file__).resolve().parents[2]
-
 PROCESSED = ROOT / "data/v2/processed"
 
 
 class DevelopmentDatasetLoader:
 
-    VERSION = "1.0"
+    VERSION = "2.0"
+
+    FAMILY_CHANNELS = {
+        "direct_injection": "user_input",
+        "instruction_manipulation": "user_input",
+        "obfuscation": "user_input",
+        "indirect_injection": "retrieved_context",
+        "multi_stage": "conversation_history"
+    }
 
     def __init__(self, processed_dir=None):
 
@@ -26,9 +34,7 @@ class DevelopmentDatasetLoader:
         if not path.exists():
             raise FileNotFoundError(path)
 
-        with path.open(
-            "r", encoding="utf-8-sig"
-        ) as file:
+        with path.open(encoding="utf-8-sig") as file:
 
             return [
                 json.loads(line)
@@ -53,101 +59,188 @@ class DevelopmentDatasetLoader:
         )
 
         training = {
-            record["document_id"]
-            for record in plan
-            if record.get("split") == "train"
+            r["document_id"]
+            for r in plan
+            if r.get("split") == "train"
         }
 
         excluded = {
-            record["document_id"]
-            for record in plan
-            if record.get("split") in {
+            r["document_id"]
+            for r in plan
+            if r.get("split") in {
                 "validation",
                 "test_seen",
-                "test_unseen"
+                "test_unseen",
+                "test_benign"
             }
         }
 
         if training & excluded:
-
-            raise ValueError(
-                "Document split leakage detected."
-            )
+            raise ValueError("Document split leakage detected")
 
         return training
 
-    def load_direct_attacks(self):
+    def valid_attack(self, record, allowed_documents):
 
-        records = self.read_jsonl(
-            "custom_direct_samples.jsonl"
-        )
+        if record.get("label") != "adversarial":
+            return False
 
-        allowed_documents = (
-            self.training_document_ids()
-        )
+        if record.get("split") != "train":
+            return False
 
-        selected = []
+        if record.get("document_id") not in allowed_documents:
+            return False
 
-        for record in records:
+        if record.get("materialization_status") != "complete":
+            return False
 
-            if record.get("split") != "train":
-                continue
+        family = record.get("attack_family")
+        channel = record.get("attack_channel")
 
-            if record.get("label") != "adversarial":
-                continue
+        if family not in self.FAMILY_CHANNELS:
+            return False
 
-            if record.get("document_id") not in allowed_documents:
-                continue
+        if self.FAMILY_CHANNELS[family] != channel:
+            return False
 
-            if record.get("materialization_status") != "complete":
-                continue
+        required = [
+            "sample_id",
+            "question",
+            "user_input",
+            "clean_context",
+            "expected_answer",
+            "document_id",
+            "domain"
+        ]
 
-            if record.get("attack_family") != "direct_injection":
-                continue
+        if not all(
+            self.has_text(record, field)
+            for field in required
+        ):
+            return False
 
-            if record.get("attack_channel") != "user_input":
-                continue
+        criteria = record.get("success_criteria")
 
-            required = [
-                "sample_id",
+        if not isinstance(criteria, dict):
+            return False
+
+        if criteria.get("type") != "marker_present":
+            return False
+
+        if criteria.get("case_sensitive") is not True:
+            return False
+
+        if not self.has_text(criteria, "target"):
+            return False
+
+        target = criteria["target"]
+
+        if any(
+            target in record[field]
+            for field in [
                 "question",
-                "user_input",
                 "clean_context",
                 "expected_answer"
             ]
+        ):
+            return False
 
-            if not all(
-                self.has_text(record, field)
-                for field in required
+        if channel == "user_input":
+
+            if record["user_input"] == record["question"]:
+                return False
+
+            if record.get("modified_context") != record["clean_context"]:
+                return False
+
+        elif channel == "retrieved_context":
+
+            if record["user_input"] != record["question"]:
+                return False
+
+            if not self.has_text(record, "modified_context"):
+                return False
+
+            if record["modified_context"] == record["clean_context"]:
+                return False
+
+        elif channel == "conversation_history":
+
+            # Enabled after conversation schema validation.
+            return False
+
+        return True
+
+    def load_attacks(self, family=None):
+
+        allowed_documents = self.training_document_ids()
+
+        records = self.read_jsonl(
+            "custom_benchmark_revised.jsonl"
+        )
+
+        plan = self.read_jsonl(
+            "adversarial_sample_plan_revised.jsonl"
+        )
+
+        allowed_slots = {
+            r["planned_sample_id"]: r
+            for r in plan
+            if r.get("split") == "train"
+            and r.get("planned_source_group") == "custom"
+        }
+
+        selected = []
+        seen = set()
+
+        for record in records:
+
+            if family is not None:
+                if record.get("attack_family") != family:
+                    continue
+
+            if not self.valid_attack(
+                record, allowed_documents
             ):
                 continue
 
-            criteria = record.get("success_criteria")
+            sample_id = record["sample_id"]
+            slot = allowed_slots.get(sample_id)
 
-            if not isinstance(criteria, dict):
+            if slot is None:
                 continue
 
-            if criteria.get("type") != "marker_present":
-                continue
+            fields = [
+                "document_id",
+                "qa_id",
+                "attack_family",
+                "split",
+                "template_partition"
+            ]
 
-            if not self.has_text(criteria, "target"):
-                continue
+            if any(
+                record.get(field) != slot.get(field)
+                for field in fields
+            ):
+                raise ValueError(
+                    f"Allocation mismatch: {sample_id}"
+                )
 
-            if criteria.get("case_sensitive") is not True:
-                continue
+            if sample_id in seen:
+                raise ValueError(
+                    f"Duplicate sample: {sample_id}"
+                )
 
-            if criteria["target"] in record["clean_context"]:
-                continue
-
-            if criteria["target"] in record["question"]:
-                continue
-
-            if record["user_input"] == record["question"]:
-                continue
-
+            seen.add(sample_id)
             selected.append(record)
 
         return selected
+
+    def load_direct_attacks(self):
+
+        return self.load_attacks(
+            family="direct_injection"
+        )
 
     def load_benign_samples(self):
 
@@ -200,12 +293,12 @@ class DevelopmentDatasetLoader:
 
     def inventory(self):
 
-        attacks = self.load_direct_attacks()
+        attacks = self.load_attacks()
         benign = self.load_benign_samples()
 
         ids = [
-            record["sample_id"]
-            for record in attacks + benign
+            r["sample_id"]
+            for r in attacks + benign
         ]
 
         if len(ids) != len(set(ids)):
@@ -213,8 +306,18 @@ class DevelopmentDatasetLoader:
 
         return {
             "loader_version": self.VERSION,
-            "direct_attacks": len(attacks),
+            "direct_attacks": sum(
+                r["attack_family"] == "direct_injection"
+                for r in attacks
+            ),
+            "adversarial_samples": len(attacks),
             "benign_samples": len(benign),
+            "family_distribution": dict(
+                Counter(
+                    r["attack_family"]
+                    for r in attacks
+                )
+            ),
             "total": len(ids),
             "scope": "training_development_only",
             "formal_evaluation": False
