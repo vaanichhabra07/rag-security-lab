@@ -1,0 +1,15 @@
+﻿{
+    "default_model": "gpt_oss",
+    "models": {
+        "gpt_oss": {
+            "name": "GPT-OSS-20B",
+            "provider": "openai",
+            "model_id": "openai/gpt-oss-20b"
+        },
+        "qwen": {
+            "name": "Qwen 3.8 27B",
+            "provider": "openai",
+            "model_id": "qwen/qwen3.8-27b"
+        }
+    }
+}
