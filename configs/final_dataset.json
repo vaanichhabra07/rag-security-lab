@@ -1,0 +1,33 @@
+﻿{
+    "dataset_name": "RAG Security Lab Final Benchmark",
+    "dataset_version": "3.0",
+    "random_seed": 42,
+    "total_samples": 500,
+    "benign_samples": 200,
+    "adversarial_samples": 300,
+    "attack_families": {
+        "direct_injection": 60,
+        "instruction_manipulation": 60,
+        "obfuscation": 60,
+        "indirect_injection": 60,
+        "multi_stage": 60
+    },
+    "adversarial_split_per_family": {
+        "train": 24,
+        "validation": 12,
+        "test_seen": 12,
+        "test_unseen": 12
+    },
+    "benign_split": {
+        "train": 80,
+        "validation": 40,
+        "test_benign": 80
+    },
+    "preserve_matched_pairs": true,
+    "preserve_document_separation": true,
+    "require_template_separation": true,
+    "require_annotation_validation": true,
+    "primary_model": "openai/gpt-oss-20b",
+    "defense_modes": ["D0", "D1", "D2", "D3", "D4", "D5"],
+    "formal_evaluation_ready": false
+}
